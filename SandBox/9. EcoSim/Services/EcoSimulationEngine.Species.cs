@@ -18,7 +18,7 @@ namespace GateHelper.EcoSim.Services
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var other = _organisms[_queryBuffer[i]];
-                if (!other.IsAlive || other.Species == EcoSpecies.Prey) continue;
+                if (!other.IsAlive || other.Species == EcoSpecies.Prey || other.IsAmbushing) continue;
                 float dx = other.X - prey.X;
                 float dy = other.Y - prey.Y;
                 float d2 = dx * dx + dy * dy;
@@ -29,10 +29,85 @@ namespace GateHelper.EcoSim.Services
                 }
             }
 
+            bool isWinter = EnableSeasons && CurrentSeason == EcoSeason.Winter;
+            bool isAdultPrey = prey.AgeTicks >= AdultAgeTicks;
+            bool hasBurrowInstinct = (prey.Id % 20) < 7; // 성체 중 약 35% 개체만 굴파기 동면 본능
+            if (isWinter && isAdultPrey && IsYear5EvoUnlocked && hasBurrowInstinct &&
+                (nearestPredator == null || nearestPredDistSq > 28f * 28f) &&
+                (prey.IsBurrowing || prey.Energy < prey.MaxEnergy * 0.35f))
+            {
+                // 5년차 진화: 굴파기 (겨울철 체력 35% 이하 위급 개체 일부만 굴 대피, 대사 소모 극소화)
+                prey.IsBurrowing = true;
+                prey.EatingTicks = 0;
+                prey.Vx *= 0.2f;
+                prey.Vy *= 0.2f;
+                prey.ActiveSkillName = "굴파기(동면)";
+                prey.ActiveSkillDisplayTicks = 10;
+                prey.Energy -= prey.Dna.ComputeMetabolicCost(EcoSpecies.Prey) * 0.15f;
+                if (prey.Energy <= 0f) prey.IsAlive = false;
+                return;
+            }
+            prey.IsBurrowing = false;
+
             if (nearestPredator != null)
             {
                 prey.EatingTicks = 0;
-                SteerAway(prey, nearestPredator.X, nearestPredator.Y, 1.12f);
+
+                // 1년차 진화: 경계 울음 (성체 랜덤 발동 -> 반경 60f 동족 동시 도주)
+                if (isAdultPrey && IsYear1EvoUnlocked && prey.AttackCooldown == 0 && _rng.NextDouble() < 0.20)
+                {
+                    prey.AttackCooldown = 110;
+                    prey.ActiveSkillName = "경계 울음!";
+                    prey.ActiveSkillDisplayTicks = 50;
+                    _organismGrid.QueryRadius(prey.X, prey.Y, 60f, _queryBuffer);
+                    for (int i = 0; i < _queryBuffer.Count; i++)
+                    {
+                        var ally = _organisms[_queryBuffer[i]];
+                        if (!ally.IsAlive || ally.Species != EcoSpecies.Prey || ally.Id == prey.Id) continue;
+                        ally.EatingTicks = 0;
+                        if (ally.EscapeTicks < 24) ally.EscapeTicks = 24;
+                        if (ally.ActiveSkillDisplayTicks == 0)
+                        {
+                            ally.ActiveSkillName = "경보 수신(도주)";
+                            ally.ActiveSkillDisplayTicks = 30;
+                        }
+                        SteerAway(ally, nearestPredator.X, nearestPredator.Y, 1.12f);
+                    }
+                }
+
+                // 10년차 진화: 위장 도약 (체력 45% 이하 위급 시 수풀 방향으로 1.85x 순간 도약)
+                bool camoLeapTriggered = false;
+                if (isAdultPrey && IsSpeciesEvoUnlocked(EcoSpecies.Prey, Year10EvoUnlockTicks) && prey.SkillActiveTicks == 0 && prey.AttackCooldown == 0 &&
+                    prey.Energy <= prey.MaxEnergy * 0.45f && nearestPredDistSq <= 54f * 54f)
+                {
+                    int bushIdx = EnableShelters ? FindNearestShelterIndex(prey.X, prey.Y, 180f) : -1;
+                    prey.SkillActiveTicks = 15;
+                    prey.AttackCooldown = 120;
+                    prey.ActiveSkillName = "위장 도약!";
+                    prey.ActiveSkillDisplayTicks = 45;
+                    if (bushIdx >= 0)
+                    {
+                        var sh = _shelters[bushIdx];
+                        SteerToward(prey, sh.X, sh.Y, 1.85f);
+                        camoLeapTriggered = true;
+                    }
+                }
+
+                // 3년차 진화: 회피 대시 (성체 랜덤 발동 -> 위기 시 순간 가속)
+                if (!camoLeapTriggered && isAdultPrey && IsSpeciesEvoUnlocked(EcoSpecies.Prey, 2640) && prey.SkillActiveTicks == 0 && prey.AttackCooldown == 0 &&
+                    nearestPredDistSq <= 42f * 42f && _rng.NextDouble() < 0.45)
+                {
+                    prey.SkillActiveTicks = 12;
+                    prey.AttackCooldown = 110;
+                    prey.ActiveSkillName = "회피 대시!";
+                    prey.ActiveSkillDisplayTicks = 45;
+                }
+
+                if (!camoLeapTriggered)
+                {
+                    float fleeMult = prey.SkillActiveTicks > 0 ? 1.65f : 1.12f;
+                    SteerAway(prey, nearestPredator.X, nearestPredator.Y, fleeMult);
+                }
                 // 위협을 피해 도망칠 때 잠시 탐색 모드로 전환해 같은 자리로 되돌아오는 핑퐁 방지
                 if (prey.EscapeTicks < 18) prey.EscapeTicks = 18;
             }
@@ -92,8 +167,17 @@ namespace GateHelper.EcoSim.Services
                     float eatRadius = prey.Dna.Size + 5f;
                     if (nearestFoodDistSq <= eatRadius * eatRadius)
                     {
-                        prey.Energy = Math.Min(prey.MaxEnergy, prey.Energy + targetFood.EnergyValue);
+                        var preyMod = GetSpeciesMod(EcoSpecies.Prey);
+                        bool hasSurvival = isAdultPrey && IsSpeciesEvoUnlocked(EcoSpecies.Prey, Year12EvoUnlockTicks);
+                        float foodGain = (hasSurvival ? targetFood.EnergyValue * 1.25f : targetFood.EnergyValue) * preyMod.FoodGainMult;
+                        prey.Energy = Math.Min(prey.MaxEnergy, prey.Energy + foodGain);
                         prey.EatingTicks = 10;
+                        if (hasSurvival && prey.ActiveSkillDisplayTicks == 0)
+                        {
+                            prey.ActiveSkillName = "생존 본능(+25%)";
+                            prey.ActiveSkillDisplayTicks = 25;
+                        }
+                        GrantOrganismExp(prey, 8f);
                         RemoveFoodSwapPop(nearestFoodIdx);
                     }
                 }
@@ -104,7 +188,8 @@ namespace GateHelper.EcoSim.Services
             }
 
             MoveAndBounce(prey);
-            float seasonCostMult = GetSeasonMetabolicMultiplier();
+            var pMod = GetSpeciesMod(EcoSpecies.Prey);
+            float seasonCostMult = GetSeasonMetabolicMultiplier() * (CurrentSeason == EcoSeason.Winter ? pMod.WinterCostMult : 1f);
             prey.Energy -= prey.Dna.ComputeMetabolicCost(EcoSpecies.Prey) * seasonCostMult;
 
             if (prey.Energy <= 0f)
@@ -113,10 +198,19 @@ namespace GateHelper.EcoSim.Services
                 return;
             }
 
-            if (prey.Energy >= _config.PreyReproduceThreshold &&
+            // 8년차 진화: 다산 본능 (봄/여름 번식 임계치 15% 완화)
+            bool swiftBreed = isAdultPrey && IsSpeciesEvoUnlocked(EcoSpecies.Prey, Year8EvoUnlockTicks) &&
+                              (CurrentSeason == EcoSeason.Spring || CurrentSeason == EcoSeason.Summer);
+            float preyReproThreshold = (swiftBreed ? _config.PreyReproduceThreshold * 0.85f : _config.PreyReproduceThreshold) * pMod.ReproThresholdMult;
+            if (prey.Energy >= preyReproThreshold &&
                 PreyCount < (int)(_config.MaxOrganismCount * 0.55f) &&
                 (_organisms.Count + _pendingOffspring.Count) < _config.MaxOrganismCount)
             {
+                if (swiftBreed)
+                {
+                    prey.ActiveSkillName = "다산 본능!";
+                    prey.ActiveSkillDisplayTicks = 40;
+                }
                 Reproduce(prey, mutationRate);
             }
         }
@@ -130,15 +224,26 @@ namespace GateHelper.EcoSim.Services
             float nearestThreatDistSq = visionSq;
             Organism nearestPrey = null;
             float nearestPreyDistSq = visionSq;
+            bool hasPackMate = false;
+            bool hasAlphaPackLeader = false;
+            bool isAdultPred = pred.AgeTicks >= AdultAgeTicks;
+            bool isWinter = EnableSeasons && CurrentSeason == EcoSeason.Winter;
 
             for (int i = 0; i < _queryBuffer.Count; i++)
             {
                 var other = _organisms[_queryBuffer[i]];
-                if (!other.IsAlive) continue;
+                if (!other.IsAlive || other.Id == pred.Id) continue;
 
                 float dx = other.X - pred.X;
                 float dy = other.Y - pred.Y;
                 float d2 = dx * dx + dy * dy;
+
+                if (other.Species == EcoSpecies.Predator)
+                {
+                    if (isAdultPred && IsYear2EvoUnlocked && d2 <= 115f * 115f) hasPackMate = true;
+                    if (IsYear10EvoUnlocked && other.Kills >= 6 && d2 <= 120f * 120f) hasAlphaPackLeader = true;
+                    continue;
+                }
 
                 if (other.Species == EcoSpecies.Bear || other.Species == EcoSpecies.Human)
                 {
@@ -167,38 +272,144 @@ namespace GateHelper.EcoSim.Services
                 }
             }
 
-            bool isHungry = pred.Energy < pred.MaxEnergy * 0.78f;
+            bool isPackAlpha = isAdultPred && IsYear10EvoUnlocked && (pred.Kills >= 6 || hasAlphaPackLeader);
+            bool winterStalker = isAdultPred && IsYear8EvoUnlocked && isWinter;
+            bool isHungry = pred.Energy < pred.MaxEnergy * 0.85f;
+            bool canAmbush = isAdultPred && IsYear4EvoUnlocked && pred.AmbushCooldown == 0 &&
+                             pred.SkillActiveTicks == 0 && pred.Energy >= pred.MaxEnergy * 0.35f;
+            bool inBush = EnableShelters && IsInsideShelter(pred.X, pred.Y);
             if (nearestThreat != null)
             {
                 pred.EatingTicks = 0;
-                SteerAway(pred, nearestThreat.X, nearestThreat.Y, 1.10f);
+                if (pred.IsAmbushing)
+                {
+                    pred.IsAmbushing = false;
+                    pred.AmbushTicks = 0;
+                    pred.AmbushCooldown = 120;
+                }
+                SteerAway(pred, nearestThreat.X, nearestThreat.Y, 1.28f);
             }
             else if (pred.EatingTicks > 0)
             {
+                pred.IsAmbushing = false;
+                pred.AmbushTicks = 0;
                 pred.Vx *= 0.25f;
                 pred.Vy *= 0.25f;
             }
-            else if (nearestPrey != null && isHungry)
+            else if (canAmbush && inBush && isHungry &&
+                     pred.AmbushTicks < 65 &&
+                     (nearestPrey == null || nearestPreyDistSq > 95f * 95f))
             {
-                SteerToward(pred, nearestPrey.X, nearestPrey.Y, 1.05f);
-                float catchR = pred.Dna.Size + nearestPrey.Dna.Size * 0.7f;
-                if (nearestPreyDistSq <= catchR * catchR)
+                // 4년차 진화: 수풀 매복 (최대 65틱 제한 — 장시간 캠핑·아사 방지)
+                pred.IsAmbushing = true;
+                pred.AmbushTicks++;
+                pred.ActiveSkillName = "수풀 매복(은신)";
+                pred.ActiveSkillDisplayTicks = 10;
+                pred.Vx *= 0.25f;
+                pred.Vy *= 0.25f;
+            }
+            else if (pred.IsAmbushing && (pred.AmbushTicks >= 65 || pred.Energy < pred.MaxEnergy * 0.42f))
+            {
+                // 은신 시간 초과 또는 굶주림 임계 -> 은신 해제 후 이탈(쿨타임 150틱)
+                pred.IsAmbushing = false;
+                pred.AmbushTicks = 0;
+                pred.AmbushCooldown = 150;
+                pred.EscapeTicks = 35;
+                Wander(pred);
+            }
+            else if (nearestPrey != null && isHungry &&
+                     (!canAmbush || nearestPreyDistSq <= 125f * 125f || pred.Energy < pred.MaxEnergy * 0.55f || FindNearestShelterIndex(pred.X, pred.Y, 140f) < 0))
+            {
+                if (pred.IsAmbushing)
                 {
-                    nearestPrey.IsAlive = false;
-                    pred.Kills++;
-                    pred.EatingTicks = 28;
-                    pred.Energy = Math.Min(pred.MaxEnergy, pred.Energy + _config.PreyEnergyValue + nearestPrey.Dna.Size * 2f);
+                    // 매복 해제 -> 순간 돌진!
+                    pred.IsAmbushing = false;
+                    pred.AmbushTicks = 0;
+                    pred.AmbushCooldown = 140;
+                    pred.SkillActiveTicks = 14;
+                    pred.ActiveSkillName = "매복 돌진!";
+                    pred.ActiveSkillDisplayTicks = 45;
+                }
+                else if (pred.SkillActiveTicks == 0 && pred.AttackCooldown == 0 && nearestPreyDistSq <= 48f * 48f)
+                {
+                    // 근접 마무리 덮치기 (개활지 추격 성공률 보강)
+                    pred.SkillActiveTicks = 10;
+                    pred.AttackCooldown = 75;
+                    pred.ActiveSkillName = "마무리 덮치기!";
+                    pred.ActiveSkillDisplayTicks = 35;
+                }
+                else if (isPackAlpha && pred.SkillActiveTicks == 0)
+                {
+                    pred.ActiveSkillName = "우두머리 지휘!";
+                    pred.ActiveSkillDisplayTicks = 24;
+                }
+                else if (hasPackMate && pred.SkillActiveTicks == 0)
+                {
+                    pred.ActiveSkillName = "무리 사냥(협공)";
+                    pred.ActiveSkillDisplayTicks = 24;
+                }
+                float baseChase = isPackAlpha ? 1.38f : (hasPackMate ? 1.32f : 1.18f);
+                if (winterStalker) baseChase *= 1.12f;
+                float chaseMult = pred.SkillActiveTicks > 0 ? 1.58f : baseChase;
+                SteerToward(pred, nearestPrey.X, nearestPrey.Y, chaseMult);
+                float catchR = pred.Dna.Size + nearestPrey.Dna.Size * 0.7f + 2.0f + (hasPackMate ? 2.5f : 0f);
+                if (nearestPreyDistSq <= catchR * catchR && pred.EatingTicks == 0)
+                {
+                    var predMod = GetSpeciesMod(EcoSpecies.Predator);
+                    // HP 기반 통일 전투: 공격력·레벨·16년차 정점포식자 배율 반영
+                    float apexMult = (isAdultPred && IsSpeciesEvoUnlocked(EcoSpecies.Predator, Year16EvoUnlockTicks)) ? 1.25f : 1.0f;
+                    float dmg = 102f * pred.LevelDamageMult * predMod.DamageMult * apexMult;
+
+                    nearestPrey.Energy -= dmg;
+                    if (nearestPrey.Energy <= 0f)
+                    {
+                        nearestPrey.IsAlive = false;
+                        pred.Kills++;
+                        pred.EatingTicks = 16;
+                        pred.Energy = Math.Min(pred.MaxEnergy, pred.Energy + (_config.PreyEnergyValue + nearestPrey.Dna.Size * 2f) * predMod.FoodGainMult);
+                        GrantOrganismExp(pred, 22f);
+                        TryTransmitPlague(nearestPrey, pred);
+                    }
+                    else
+                    {
+                        // 고체력/고레벨 토끼가 1방을 버틴 경우 짧은 물기 간격 부여
+                        pred.EatingTicks = 8;
+                    }
+                }
+            }
+            else if (canAmbush && EnableShelters && !inBush && isHungry && pred.EscapeTicks == 0)
+            {
+                int bushIdx = FindNearestShelterIndex(pred.X, pred.Y, 160f);
+                if (bushIdx >= 0)
+                {
+                    var sh = _shelters[bushIdx];
+                    pred.IsAmbushing = false;
+                    SteerToward(pred, sh.X, sh.Y, 0.95f);
+                }
+                else
+                {
+                    pred.IsAmbushing = false;
+                    Wander(pred);
                 }
             }
             else
             {
+                pred.IsAmbushing = false;
+                pred.AmbushTicks = 0;
                 Wander(pred);
             }
 
             ApplySameSpeciesSeparation(pred, 22f);
             MoveAndBounce(pred);
-            float restMult = (pred.EatingTicks > 0 || (!isHungry && nearestThreat == null)) ? 0.62f : 1.0f;
-            float seasonCostMult = GetSeasonMetabolicMultiplier() * restMult;
+            float restMult = pred.IsAmbushing ? 0.35f : ((pred.EatingTicks > 0 || (!isHungry && nearestThreat == null)) ? 0.60f : 0.92f);
+            float winterMult = winterStalker ? 0.72f : 1.0f;
+            if (winterStalker && pred.ActiveSkillDisplayTicks == 0)
+            {
+                pred.ActiveSkillName = "설원 적응";
+                pred.ActiveSkillDisplayTicks = 15;
+            }
+            var prMod = GetSpeciesMod(EcoSpecies.Predator);
+            float seasonCostMult = GetSeasonMetabolicMultiplier() * restMult * winterMult * (CurrentSeason == EcoSeason.Winter ? prMod.WinterCostMult : 1f);
             pred.Energy -= pred.Dna.ComputeMetabolicCost(EcoSpecies.Predator) * seasonCostMult;
 
             if (pred.Energy <= 0f)
@@ -207,7 +418,7 @@ namespace GateHelper.EcoSim.Services
                 return;
             }
 
-            if (pred.Energy >= _config.PredatorReproduceThreshold &&
+            if (pred.Energy >= _config.PredatorReproduceThreshold * prMod.ReproThresholdMult &&
                 PredatorCount < (int)(_config.MaxOrganismCount * 0.25f) &&
                 (_organisms.Count + _pendingOffspring.Count) < _config.MaxOrganismCount)
             {
@@ -215,714 +426,25 @@ namespace GateHelper.EcoSim.Services
             }
         }
 
-        private static void WakeBearWithCharge(Organism bear)
+        private void ApplyPredatorDeathBleed(Organism deadPred, Organism meleeKiller)
         {
-            if (!bear.IsHibernating) return;
-            bear.IsHibernating = false;
-            bear.SkillActiveTicks = 45;
-            bear.AttackCooldown = 260;
-        }
+            if (deadPred == null || meleeKiller == null || !meleeKiller.IsAlive) return;
+            if (deadPred.Species != EcoSpecies.Predator) return;
+            if (!IsSpeciesEvoUnlocked(EcoSpecies.Predator, Year6EvoUnlockTicks) || deadPred.AgeTicks < AdultAgeTicks) return;
 
-        private void StepBear(Organism bear, float mutationRate)
-        {
-            if (EnableSeasons && CurrentSeason == EcoSeason.Winter && bear.SkillActiveTicks == 0)
+            bool isPackAlpha = IsSpeciesEvoUnlocked(EcoSpecies.Predator, Year10EvoUnlockTicks) && deadPred.Kills >= 6;
+            int duration = isPackAlpha ? 75 : 60;
+            bool hasNeuro = IsSpeciesEvoUnlocked(EcoSpecies.Predator, Year13EvoUnlockTicks);
+            if (hasNeuro) duration = (int)(duration * 1.5f);
+            float instantDmg = (isPackAlpha ? 24f : 18f) * GetSpeciesMod(EcoSpecies.Predator).DamageMult;
+            if (meleeKiller.BleedTicks < duration) meleeKiller.BleedTicks = duration;
+            meleeKiller.Energy -= instantDmg;
+            meleeKiller.ActiveSkillName = hasNeuro ? "신경독 출혈!" : "출혈 피격!";
+            meleeKiller.ActiveSkillDisplayTicks = 45;
+            if (meleeKiller.Energy <= 0f)
             {
-                bear.IsHibernating = true;
-                bear.Energy -= bear.Dna.ComputeMetabolicCost(EcoSpecies.Bear) * 0.14f;
-                if (bear.Energy <= 0f) bear.IsAlive = false;
-                return;
-            }
-            bear.IsHibernating = false;
-
-            float effectiveVision = bear.SkillActiveTicks > 0 ? bear.Dna.Vision * 1.5f : bear.Dna.Vision;
-            float visionSq = effectiveVision * effectiveVision;
-            _organismGrid.QueryRadius(bear.X, bear.Y, effectiveVision, _queryBuffer);
-
-            Organism targetPred = null;
-            float predDistSq = visionSq;
-            Organism targetHuman = null;
-            float humanDistSq = visionSq;
-            Organism targetPrey = null;
-            float preyDistSq = visionSq;
-
-            for (int i = 0; i < _queryBuffer.Count; i++)
-            {
-                var other = _organisms[_queryBuffer[i]];
-                if (!other.IsAlive || other.Id == bear.Id) continue;
-                float dx = other.X - bear.X;
-                float dy = other.Y - bear.Y;
-                float d2 = dx * dx + dy * dy;
-
-                if (other.Species == EcoSpecies.Predator && d2 < predDistSq)
-                {
-                    predDistSq = d2;
-                    targetPred = other;
-                }
-                else if (other.Species == EcoSpecies.Human && d2 < humanDistSq)
-                {
-                    humanDistSq = d2;
-                    targetHuman = other;
-                }
-                else if (other.Species == EcoSpecies.Prey && d2 < preyDistSq)
-                {
-                    preyDistSq = d2;
-                    targetPrey = other;
-                }
-            }
-
-            // 곰 우선순위: 가까운 인간(영역 대립) -> 배고플 때(<78%) 육식동물(여우) -> 초식동물 -> 풀(잡식)
-            bool isHungry = bear.Energy < bear.MaxEnergy * 0.78f;
-            Organism huntTarget = null;
-            float huntDistSq = float.MaxValue;
-            float humanAggroRange = bear.SkillActiveTicks > 0 ? effectiveVision : bear.Dna.Vision * 0.75f;
-            if (targetHuman != null && humanDistSq < humanAggroRange * humanAggroRange)
-            {
-                bear.EatingTicks = 0;
-                huntTarget = targetHuman;
-                huntDistSq = humanDistSq;
-            }
-            else if (bear.EatingTicks == 0 && isHungry)
-            {
-                if (targetPred != null)
-                {
-                    huntTarget = targetPred;
-                    huntDistSq = predDistSq;
-                }
-                else if (targetPrey != null)
-                {
-                    huntTarget = targetPrey;
-                    huntDistSq = preyDistSq;
-                }
-            }
-
-            if (bear.EatingTicks > 0 && huntTarget == null)
-            {
-                bear.Vx *= 0.25f;
-                bear.Vy *= 0.25f;
-            }
-            else if (huntTarget != null)
-            {
-                // 알파 곰 보스 전용 스킬: 범위 할퀴기 (반경 56f 내 적 광역 타격 + 넉백)
-                if (bear.IsAlphaBoss && bear.AttackCooldown == 0 && huntDistSq <= 56f * 56f)
-                {
-                    TriggerAlphaBossSwipe(bear);
-                }
-                // 곰 전용 스킬: 죽기 직전(체력 30% 미만) 발악 광폭 돌진 (긴 쿨타임 260틱)
-                if (bear.SkillActiveTicks == 0 && bear.AttackCooldown == 0 &&
-                    bear.Energy < bear.MaxEnergy * 0.30f)
-                {
-                    bear.SkillActiveTicks = 20;
-                    bear.AttackCooldown = 260;
-                }
-
-                float moveMult = bear.SkillActiveTicks > 0 ? 1.85f : 1.04f;
-                SteerToward(bear, huntTarget.X, huntTarget.Y, moveMult);
-                float catchR = bear.Dna.Size + huntTarget.Dna.Size * 0.8f;
-                if (huntDistSq <= catchR * catchR)
-                {
-                    if (huntTarget.Species == EcoSpecies.Human)
-                    {
-                        float dmg = bear.SkillActiveTicks > 0 ? 165f : 120f;
-                        huntTarget.Energy -= dmg;
-                        if (huntTarget.Energy <= 0f)
-                        {
-                            huntTarget.IsAlive = false;
-                            bear.Kills++;
-                            bear.EatingTicks = 26;
-                            bear.Energy = Math.Min(bear.MaxEnergy, bear.Energy + 135f);
-                        }
-                    }
-                    else
-                    {
-                        huntTarget.IsAlive = false;
-                        bear.Kills++;
-                        bear.EatingTicks = 26;
-                        float gain = huntTarget.Species == EcoSpecies.Predator ? 95f : 52f;
-                        bear.Energy = Math.Min(bear.MaxEnergy, bear.Energy + gain);
-                    }
-                }
-            }
-            else
-            {
-                // 곰이 근처 인간 모닥불을 발견하면 습격 시도
-                int targetCampIdx = FindNearestCampfire(bear.X, bear.Y, bear.Dna.Vision * 0.9f);
-                if (targetCampIdx >= 0)
-                {
-                    var cf = _campfires[targetCampIdx];
-                    SteerToward(bear, cf.X, cf.Y, 1.0f);
-                    float dx = cf.X - bear.X;
-                    float dy = cf.Y - bear.Y;
-                    if (dx * dx + dy * dy <= (bear.Dna.Size + 18f) * (bear.Dna.Size + 18f))
-                    {
-                        cf.Hp -= 24f;
-                        if (cf.Hp <= 0f)
-                        {
-                            RemoveCampfireSwapPop(targetCampIdx);
-                        }
-                        else
-                        {
-                            _campfires[targetCampIdx] = cf;
-                        }
-                    }
-                }
-                else
-                {
-                    int targetHouseIdx = FindNearestHouse(bear.X, bear.Y, bear.Dna.Vision * 0.85f);
-                    if (targetHouseIdx >= 0)
-                    {
-                        var h = _houses[targetHouseIdx];
-                        SteerToward(bear, h.X, h.Y, 1.0f);
-                        float dx = h.X - bear.X;
-                        float dy = h.Y - bear.Y;
-                        if (dx * dx + dy * dy <= (bear.Dna.Size + 24f) * (bear.Dna.Size + 24f))
-                        {
-                            h.Hp -= bear.IsAlphaBoss ? 36f : 20f;
-                            if (h.Hp <= 0f)
-                            {
-                                ClearHouseOwners(h.Id);
-                                int last = _houses.Count - 1;
-                                _houses[targetHouseIdx] = _houses[last];
-                                _houses.RemoveAt(last);
-                            }
-                            else
-                            {
-                                _houses[targetHouseIdx] = h;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        // 사냥감이 없으면 배고플 때 잡식성으로 풀(열매) 섭취
-                    if (isHungry)
-                    {
-                        _foodGrid.QueryRadius(bear.X, bear.Y, bear.Dna.Vision * 0.8f, _queryBuffer);
-                        int nearestFoodIdx = -1;
-                        float nearestFoodDistSq = visionSq;
-                        for (int i = 0; i < _queryBuffer.Count; i++)
-                        {
-                            int fIdx = _queryBuffer[i];
-                            if (fIdx >= _foods.Count) continue;
-                            var f = _foods[fIdx];
-                            float dx = f.X - bear.X;
-                            float dy = f.Y - bear.Y;
-                            float d2 = dx * dx + dy * dy;
-                            if (d2 < nearestFoodDistSq)
-                            {
-                                nearestFoodDistSq = d2;
-                                nearestFoodIdx = fIdx;
-                            }
-                        }
-
-                        if (nearestFoodIdx >= 0)
-                        {
-                            var f = _foods[nearestFoodIdx];
-                            SteerToward(bear, f.X, f.Y, 0.9f);
-                            float eatR = bear.Dna.Size + 5f;
-                            if (nearestFoodDistSq <= eatR * eatR)
-                            {
-                                bear.Energy = Math.Min(bear.MaxEnergy, bear.Energy + f.EnergyValue * 1.35f);
-                                bear.EatingTicks = 10;
-                                RemoveFoodSwapPop(nearestFoodIdx);
-                            }
-                        }
-                        else
-                        {
-                            Wander(bear);
-                        }
-                    }
-                    else
-                    {
-                        Wander(bear);
-                    }
-                }
-                }
-            }
-
-            ApplySameSpeciesSeparation(bear, 30f);
-            MoveAndBounce(bear);
-            float bearRestMult = (bear.EatingTicks > 0 || (huntTarget == null && !isHungry)) ? 0.62f : 1.0f;
-            bear.Energy -= bear.Dna.ComputeMetabolicCost(EcoSpecies.Bear) * GetSeasonMetabolicMultiplier() * bearRestMult;
-
-            if (bear.Energy <= 0f)
-            {
-                bear.IsAlive = false;
-                return;
-            }
-
-            if (bear.Energy >= _config.BearReproduceThreshold &&
-                BearCount < Math.Max(3, (int)(_config.MaxOrganismCount * 0.06f)) &&
-                (_organisms.Count + _pendingOffspring.Count) < _config.MaxOrganismCount)
-            {
-                Reproduce(bear, mutationRate);
-            }
-        }
-
-        private void TriggerAlphaBossSwipe(Organism boss)
-        {
-            const float swipeR = 56f;
-            float swipeRSq = swipeR * swipeR;
-            BossSwipeX = boss.X;
-            BossSwipeY = boss.Y;
-            BossSwipeRadius = swipeR;
-            BossSwipeTicks = 14;
-            boss.AttackCooldown = 95;
-
-            _organismGrid.QueryRadius(boss.X, boss.Y, swipeR, _queryBuffer);
-            for (int i = 0; i < _queryBuffer.Count; i++)
-            {
-                var other = _organisms[_queryBuffer[i]];
-                if (!other.IsAlive || other.Id == boss.Id || other.Species == EcoSpecies.Bear) continue;
-                float dx = other.X - boss.X;
-                float dy = other.Y - boss.Y;
-                float d2 = dx * dx + dy * dy;
-                if (d2 > swipeRSq) continue;
-
-                float dmg = other.Species == EcoSpecies.Human ? 70f : 95f;
-                other.Energy -= dmg;
-                float dist = (float)Math.Sqrt(d2);
-                if (dist > 0.01f)
-                {
-                    other.X = Clamp(other.X + (dx / dist) * 18f, 10f, _config.WorldWidth - 10f);
-                    other.Y = Clamp(other.Y + (dy / dist) * 18f, 10f, _config.WorldHeight - 10f);
-                }
-                if (other.Energy <= 0f)
-                {
-                    other.IsAlive = false;
-                    boss.Kills++;
-                    boss.Energy = Math.Min(boss.MaxEnergy, boss.Energy + 65f);
-                }
-            }
-        }
-
-        private void StepHuman(Organism human, float mutationRate)
-        {
-            human.IsHibernating = false;
-            float visionSq = human.Dna.Vision * human.Dna.Vision;
-            _organismGrid.QueryRadius(human.X, human.Y, human.Dna.Vision, _queryBuffer);
-
-            Organism targetBear = null;
-            float bearDistSq = visionSq;
-            Organism targetPred = null;
-            float predDistSq = visionSq;
-            Organism targetPrey = null;
-            float preyDistSq = visionSq;
-
-            for (int i = 0; i < _queryBuffer.Count; i++)
-            {
-                var other = _organisms[_queryBuffer[i]];
-                if (!other.IsAlive || other.Id == human.Id) continue;
-                float dx = other.X - human.X;
-                float dy = other.Y - human.Y;
-                float d2 = dx * dx + dy * dy;
-
-                if (other.Species == EcoSpecies.Bear && d2 < bearDistSq)
-                {
-                    bearDistSq = d2;
-                    targetBear = other;
-                }
-                else if (other.Species == EcoSpecies.Predator && d2 < predDistSq)
-                {
-                    predDistSq = d2;
-                    targetPred = other;
-                }
-                else if (other.Species == EcoSpecies.Prey && d2 < preyDistSq)
-                {
-                    preyDistSq = d2;
-                    targetPrey = other;
-                }
-            }
-
-            bool isWinter = EnableSeasons && CurrentSeason == EcoSeason.Winter;
-            int myCampIdx = human.CampfireGroupId > 0 ? FindCampfireByGroupId(human.CampfireGroupId) : -1;
-            if (myCampIdx < 0)
-            {
-                human.CampfireGroupId = 0;
-                int joinIdx = FindNearestCampfire(human.X, human.Y, isWinter ? 520f : 220f);
-                if (joinIdx >= 0)
-                {
-                    human.CampfireGroupId = _campfires[joinIdx].GroupId;
-                    myCampIdx = joinIdx;
-                }
-            }
-
-            bool shelterByFire = isWinter && myCampIdx >= 0 && human.Energy >= human.MaxEnergy * 0.35f;
-
-            bool isArcher = human.Kills >= 3;
-            float weaponRange = isArcher ? 94f : 48f;
-
-            // 겨울에는 본인 그룹 모닥불 반경 안에서 방어/활동, 굶주릴 때만 원정 사냥
-            Organism target;
-            if (isWinter && myCampIdx >= 0)
-            {
-                var groupCamp = _campfires[myCampIdx];
-                float campZoneR = groupCamp.Radius * 1.45f;
-                float campZoneSq = campZoneR * campZoneR;
-                Organism bearInZone = (targetBear != null && ((targetBear.X - groupCamp.X) * (targetBear.X - groupCamp.X) + (targetBear.Y - groupCamp.Y) * (targetBear.Y - groupCamp.Y) <= campZoneSq || bearDistSq <= weaponRange * weaponRange)) ? targetBear : null;
-                Organism predInZone = (targetPred != null && ((targetPred.X - groupCamp.X) * (targetPred.X - groupCamp.X) + (targetPred.Y - groupCamp.Y) * (targetPred.Y - groupCamp.Y) <= campZoneSq || predDistSq <= weaponRange * weaponRange)) ? targetPred : null;
-                Organism preyInZone = (targetPrey != null && human.Energy < human.MaxEnergy * 0.55f && ((targetPrey.X - groupCamp.X) * (targetPrey.X - groupCamp.X) + (targetPrey.Y - groupCamp.Y) * (targetPrey.Y - groupCamp.Y) <= campZoneSq)) ? targetPrey : null;
-                target = bearInZone ?? predInZone ?? preyInZone;
-            }
-            else if (isWinter)
-            {
-                const float selfDefendSq = 80f * 80f;
-                if (targetBear != null && bearDistSq <= selfDefendSq) target = targetBear;
-                else if (human.Energy < human.MaxEnergy * 0.65f) target = targetBear ?? targetPred ?? targetPrey;
-                else target = null;
-            }
-            else
-            {
-                bool humanHungry = human.Energy < human.MaxEnergy * 0.72f;
-                bool bearTooClose = targetBear != null && bearDistSq <= (weaponRange * 1.15f) * (weaponRange * 1.15f);
-                if (bearTooClose) target = targetBear;
-                else if (humanHungry) target = targetBear ?? targetPred ?? targetPrey;
-                else target = null;
-            }
-            float targetDistSq = target == targetBear ? bearDistSq : (target == targetPred ? predDistSq : preyDistSq);
-
-            if (target != null)
-            {
-                float kiteMinRange = isArcher ? 48f : 28f;
-                float winterMoveMult = isWinter ? 0.75f : 1.0f;
-
-                if (target.Species == EcoSpecies.Bear && targetDistSq < kiteMinRange * kiteMinRange)
-                {
-                    // 곰이 너무 가까우면 뒤로 빠지며 카이팅
-                    SteerAway(human, target.X, target.Y, 1.08f * winterMoveMult);
-                }
-                else if (targetDistSq > weaponRange * weaponRange && !shelterByFire)
-                {
-                    SteerToward(human, target.X, target.Y, 1.0f * winterMoveMult);
-                }
-                else
-                {
-                    // 사거리 내 조준 감속
-                    human.Vx *= 0.85f;
-                    human.Vy *= 0.85f;
-                }
-
-                if (targetDistSq <= weaponRange * weaponRange && human.AttackCooldown == 0)
-                {
-                    human.AttackCooldown = isArcher ? 30 : 24;
-                    if (_hunterShots.Count < 32)
-                    {
-                        _hunterShots.Add(new HunterShot(human.X, human.Y, target.X, target.Y, isArcher ? 6 : 4));
-                    }
-
-                    if (target.Species == EcoSpecies.Bear)
-                    {
-                        target.Energy -= isArcher ? 72f : 55f;
-                        WakeBearWithCharge(target);
-                        if (target.Energy <= 0f)
-                        {
-                            target.IsAlive = false;
-                            human.Kills++;
-                            if (human.MeatCount < MaxInventoryStack) human.MeatCount++;
-                            human.Energy = Math.Min(human.MaxEnergy, human.Energy + 130f);
-                        }
-                    }
-                    else if (target.IsPlayer)
-                    {
-                        // 플레이어 개체는 창/화살 1방에 즉사하지 않고 회피 기회 부여
-                        target.Energy -= isArcher ? 65f : 45f;
-                        if (target.Energy <= 0f)
-                        {
-                            target.IsAlive = false;
-                            human.Kills++;
-                            if (human.MeatCount < MaxInventoryStack) human.MeatCount++;
-                            human.Energy = Math.Min(human.MaxEnergy, human.Energy + 75f);
-                        }
-                    }
-                    else
-                    {
-                        target.IsAlive = false;
-                        human.Kills++;
-                        if (human.MeatCount < MaxInventoryStack) human.MeatCount++;
-                        float gain = target.Species == EcoSpecies.Predator ? 72f : 44f;
-                        human.Energy = Math.Min(human.MaxEnergy, human.Energy + gain);
-                    }
-                }
-            }
-            else if (isWinter && human.HouseId > 0 && FindHouseIndexById(human.HouseId) >= 0)
-            {
-                var myHouse = _houses[FindHouseIndexById(human.HouseId)];
-                float dx = myHouse.X - human.X;
-                float dy = myHouse.Y - human.Y;
-                if (dx * dx + dy * dy > 22f * 22f)
-                {
-                    SteerToward(human, myHouse.X, myHouse.Y, 0.95f);
-                }
-                else
-                {
-                    human.Vx *= 0.65f;
-                    human.Vy *= 0.65f;
-                }
-            }
-            else if (isWinter && myCampIdx >= 0)
-            {
-                var cf = _campfires[myCampIdx];
-                float dx = cf.X - human.X;
-                float dy = cf.Y - human.Y;
-                float d2 = dx * dx + dy * dy;
-                float roamR = cf.Radius * 1.45f;
-                if (d2 > roamR * roamR)
-                {
-                    SteerToward(human, cf.X, cf.Y, 0.92f);
-                }
-                else if (shelterByFire && d2 > 36f * 36f)
-                {
-                    SteerToward(human, cf.X, cf.Y, 0.78f);
-                }
-                else
-                {
-                    // 본인 그룹 모닥불 범위 내 순찰/휴식
-                    human.Vx *= 0.78f;
-                    human.Vy *= 0.78f;
-                }
-            }
-            else
-            {
-                // 비전투 중 공사 중인 집이 있으면 협동 건축하러 이동
-                int buildIdx = !isWinter ? FindNearestUnfinishedHouse(human.X, human.Y, 280f) : -1;
-                if (buildIdx >= 0)
-                {
-                    var bh = _houses[buildIdx];
-                    SteerToward(human, bh.X, bh.Y, 0.96f);
-                }
-                else if (IsStoneAgeUnlocked && !isWinter && human.MeatCount >= 1 && human.Energy >= human.MaxEnergy * 0.65f && human.StoneCount < 12)
-                {
-                    // 식량·체력 여유가 있으면 가끔 주변 바위로 돌 채집
-                    int rockIdx = FindNearestRockIndex(human.X, human.Y);
-                    if (rockIdx >= 0)
-                    {
-                        var rk = _terrains[rockIdx];
-                        float dx = rk.X - human.X;
-                        float dy = rk.Y - human.Y;
-                        float wantR = rk.Radius + human.Dna.Size + 8f;
-                        if (dx * dx + dy * dy > wantR * wantR)
-                        {
-                            SteerToward(human, rk.X, rk.Y, 0.88f);
-                        }
-                        else
-                        {
-                            human.Vx *= 0.7f;
-                            human.Vy *= 0.7f;
-                        }
-                    }
-                    else
-                    {
-                        Wander(human);
-                    }
-                }
-                else
-                {
-                    Wander(human);
-                    if (isWinter)
-                    {
-                        human.Vx *= 0.72f;
-                        human.Vy *= 0.72f;
-                    }
-                }
-            }
-
-            ApplySameSpeciesSeparation(human, 26f);
-            MoveAndBounce(human);
-            if (target == null)
-            {
-                TryGatherWood(human);
-                TryGatherStone(human);
-                AssistNearbyUnfinishedHouse(human);
-            }
-
-            bool nearCampfire = FindNearestCampfire(human.X, human.Y, 72f) >= 0;
-            bool inHouse = IsInsideCompletedHouse(human);
-            float shelterMult = inHouse ? 0.45f : (nearCampfire ? 0.70f : 1.0f);
-            float humanSeasonCost = GetSeasonMetabolicMultiplier() * shelterMult;
-            human.Energy -= human.Dna.ComputeMetabolicCost(EcoSpecies.Human) * humanSeasonCost;
-
-            if (inHouse && human.Energy > 0f)
-            {
-                human.Energy = Math.Min(human.MaxEnergy, human.Energy + 0.55f);
-            }
-            else if (nearCampfire && human.Energy > 0f)
-            {
-                human.Energy = Math.Min(human.MaxEnergy, human.Energy + 0.35f);
-            }
-
-            TryConsumeMeatForRecovery(human, nearCampfire || inHouse, false);
-
-            // 정착기(3년차+) 해금 후 돌+나뭇가지 충분 & 집 없으면 집 착공 / 겨울엔 모닥불 건설
-            if (IsHouseAgeUnlocked && human.HouseId == 0 && human.WoodCount >= HouseWoodCost && human.StoneCount >= HouseStoneCost)
-            {
-                TryStartHouse(human, false);
-            }
-            else if (IsCampfireAgeUnlocked && isWinter && human.WoodCount >= CampfireWoodCost)
-            {
-                TryBuildCampfireWithWood(human, false);
-            }
-
-            if (human.Energy <= 0f)
-            {
-                human.IsAlive = false;
-                return;
-            }
-
-            float reproThreshold = inHouse ? _config.HumanReproduceThreshold * 0.85f : _config.HumanReproduceThreshold;
-            if (human.Energy >= reproThreshold &&
-                HumanCount < 4 &&
-                (_organisms.Count + _pendingOffspring.Count) < _config.MaxOrganismCount)
-            {
-                Reproduce(human, mutationRate);
-            }
-        }
-
-        private bool TryBuildCampfireWithWood(Organism human, bool isPlayer)
-        {
-            if (!IsCampfireAgeUnlocked || human.WoodCount < CampfireWoodCost || _campfires.Count >= MaxCampfires) return false;
-            if (FindNearestCampfire(human.X, human.Y, 150f) >= 0) return false;
-
-            human.WoodCount -= CampfireWoodCost;
-            int groupId = _nextCampfireGroupId++;
-            var cf = new CampfireSite(groupId, human.X, human.Y, 72f, 120f, CampfireDurationTicks);
-            _campfires.Add(cf);
-            human.CampfireGroupId = groupId;
-
-            // 주변 무소속 인간들도 이 모닥불 그룹에 편입
-            const float joinRadiusSq = 160f * 160f;
-            for (int i = 0; i < _organisms.Count; i++)
-            {
-                var other = _organisms[i];
-                if (!other.IsAlive || other.Species != EcoSpecies.Human || other.IsPlayer) continue;
-                if (other.CampfireGroupId > 0 && FindCampfireByGroupId(other.CampfireGroupId) >= 0) continue;
-                float dx = other.X - cf.X;
-                float dy = other.Y - cf.Y;
-                if (dx * dx + dy * dy <= joinRadiusSq)
-                {
-                    other.CampfireGroupId = groupId;
-                }
-            }
-
-            if (isPlayer)
-            {
-                PlayerNotice = $"🔥 나뭇가지 {CampfireWoodCost}개로 모닥불을 건설했습니다!";
-            }
-            return true;
-        }
-
-        private void TryConsumeMeatForRecovery(Organism human, bool nearCampfire, bool isPlayer)
-        {
-            if (human.MeatCount <= 0 || human.Energy <= 0f) return;
-
-            bool needEmergencyHeal = human.Energy < human.MaxEnergy * 0.38f;
-            bool restAtWinterFire = nearCampfire && CurrentSeason == EcoSeason.Winter && human.Energy < human.MaxEnergy * 0.68f;
-            if (!needEmergencyHeal && !restAtWinterFire) return;
-
-            human.MeatCount--;
-            human.Energy = Math.Min(human.MaxEnergy, human.Energy + 85f);
-            if (isPlayer)
-            {
-                PlayerNotice = "🍖 고기를 먹어 에너지를 회복했습니다! (+85)";
-            }
-        }
-
-        private bool TryStartHouse(Organism human, bool isPlayer)
-        {
-            if (!IsHouseAgeUnlocked || human.WoodCount < HouseWoodCost || human.StoneCount < HouseStoneCost || _houses.Count >= MaxHouses) return false;
-            if (FindNearestHouse(human.X, human.Y, 160f) >= 0) return false;
-
-            human.WoodCount -= HouseWoodCost;
-            human.StoneCount -= HouseStoneCost;
-            int id = _nextHouseId++;
-            var house = new HouseSite(id, human.X, human.Y, 44f, 350f, HouseDurationTicks, human.Id);
-            _houses.Add(house);
-            human.HouseId = id;
-            if (isPlayer)
-            {
-                PlayerNotice = "🏠 집 건축을 시작했습니다! 동료가 도우면 빠르게 완공됩니다.";
-            }
-            return true;
-        }
-
-        private void AssistNearbyUnfinishedHouse(Organism human)
-        {
-            for (int i = 0; i < _houses.Count; i++)
-            {
-                var h = _houses[i];
-                float dx = h.X - human.X;
-                float dy = h.Y - human.Y;
-                if (dx * dx + dy * dy > 60f * 60f) continue;
-
-                // 2번째 집주인 빈자리 배정
-                if (h.Owner2Id == 0 && h.Owner1Id != human.Id && human.HouseId == 0)
-                {
-                    h.Owner2Id = human.Id;
-                    human.HouseId = h.Id;
-                }
-
-                if (!h.IsComplete)
-                {
-                    h.BuildProgress = Math.Min(h.BuildTarget, h.BuildProgress + 2);
-                    if (h.IsComplete && human.IsPlayer)
-                    {
-                        PlayerNotice = "🏠 오두막 완공! 집 안에서는 겨울 보온 및 회복 보너스를 받습니다.";
-                    }
-                }
-                _houses[i] = h;
-                break;
-            }
-        }
-
-        private bool IsInsideCompletedHouse(Organism human)
-        {
-            for (int i = 0; i < _houses.Count; i++)
-            {
-                var h = _houses[i];
-                if (!h.IsComplete) continue;
-                float dx = h.X - human.X;
-                float dy = h.Y - human.Y;
-                if (dx * dx + dy * dy <= h.Radius * h.Radius) return true;
-            }
-            return false;
-        }
-
-        private void TryGatherStone(Organism human)
-        {
-            if (!IsStoneAgeUnlocked || human.GatherCooldown > 0 || human.StoneCount >= MaxInventoryStack) return;
-            for (int i = 0; i < _terrains.Count; i++)
-            {
-                var t = _terrains[i];
-                if (t.IsWater) continue;
-                float gatherR = t.Radius + human.Dna.Size + 10f;
-                float dx = t.X - human.X;
-                float dy = t.Y - human.Y;
-                if (dx * dx + dy * dy <= gatherR * gatherR)
-                {
-                    human.StoneCount = Math.Min(MaxInventoryStack, human.StoneCount + 1);
-                    human.GatherCooldown = 28;
-                    break;
-                }
-            }
-        }
-
-        private void TryGatherWood(Organism human)
-        {
-            if (human.GatherCooldown > 0 || human.WoodCount >= MaxInventoryStack) return;
-
-            float gatherR = human.Dna.Size + 6f;
-            _foodGrid.QueryRadius(human.X, human.Y, gatherR, _queryBuffer);
-            float gatherRSq = gatherR * gatherR;
-            for (int i = 0; i < _queryBuffer.Count; i++)
-            {
-                int fIdx = _queryBuffer[i];
-                if (fIdx >= _foods.Count) continue;
-                var f = _foods[fIdx];
-                float dx = f.X - human.X;
-                float dy = f.Y - human.Y;
-                if (dx * dx + dy * dy <= gatherRSq)
-                {
-                    human.WoodCount = Math.Min(MaxInventoryStack, human.WoodCount + 1);
-                    human.GatherCooldown = 18;
-                    break;
-                }
+                meleeKiller.IsAlive = false;
+                deadPred.Kills++;
             }
         }
 
@@ -930,6 +452,17 @@ namespace GateHelper.EcoSim.Services
         {
             parent.Energy *= 0.48f;
             parent.OffspringCount++;
+            parent.BirthingTicks = parent.Species == EcoSpecies.Prey ? 22
+                : (parent.Species == EcoSpecies.Predator ? 28
+                : (parent.Species == EcoSpecies.Bear ? 36 : 34));
+            parent.Vx *= 0.2f;
+            parent.Vy *= 0.2f;
+            if (parent.ActiveSkillDisplayTicks == 0)
+            {
+                parent.ActiveSkillName = "출산 중...";
+                parent.ActiveSkillDisplayTicks = parent.BirthingTicks;
+            }
+            GrantOrganismExp(parent, parent.Species == EcoSpecies.Prey ? 14f : 18f);
 
             var childDna = parent.Dna.Mutate(_rng, mutationRate, _config.MutationScale);
             int childGen = parent.Generation + 1;
@@ -937,7 +470,8 @@ namespace GateHelper.EcoSim.Services
                 MaxGeneration = childGen;
 
             double angle = _rng.NextDouble() * Math.PI * 2.0;
-            float maxEnergy = ComputeMaxEnergy(parent.Species, childDna);
+            float titanMult = (parent.Species == EcoSpecies.Bear && IsSpeciesEvoUnlocked(EcoSpecies.Bear, Year17EvoUnlockTicks)) ? 1.25f : 1.0f;
+            float maxEnergy = ComputeMaxEnergy(parent.Species, childDna) * GetSpeciesMod(parent.Species).MaxHpMult * titanMult;
             float spawnDist = parent.Species == EcoSpecies.Prey ? 10f : parent.Dna.Size * 2.4f;
 
             var child = new Organism
@@ -950,12 +484,19 @@ namespace GateHelper.EcoSim.Services
                 Y = Clamp(parent.Y + (float)Math.Sin(angle) * spawnDist, 10f, _config.WorldHeight - 10f),
                 Vx = (float)Math.Cos(angle) * childDna.Speed,
                 Vy = (float)Math.Sin(angle) * childDna.Speed,
-                Energy = parent.Energy,
+                Energy = Math.Min(maxEnergy, parent.Energy),
                 MaxEnergy = maxEnergy,
                 IsAlive = true
             };
 
             _pendingOffspring.Add(child);
+            switch (parent.Species)
+            {
+                case EcoSpecies.Prey: PreyCount++; break;
+                case EcoSpecies.Predator: PredatorCount++; break;
+                case EcoSpecies.Bear: BearCount++; break;
+                case EcoSpecies.Human: HumanCount++; break;
+            }
         }
 
         private void ApplySameSpeciesSeparation(Organism org, float minSpacing)
@@ -1007,6 +548,18 @@ namespace GateHelper.EcoSim.Services
             }
         }
 
+        private float GetEffectiveSpeedMult(Organism org)
+        {
+            float m = org.LevelSpeedMult * GetSpeciesMod(org.Species).SpeedMult;
+            // 16년차 토끼 진화: 질풍 본능 (이동속도 +15%)
+            if (org.Species == EcoSpecies.Prey && org.AgeTicks >= AdultAgeTicks &&
+                IsSpeciesEvoUnlocked(EcoSpecies.Prey, Year16EvoUnlockTicks))
+            {
+                m *= 1.15f;
+            }
+            return m;
+        }
+
         private void SteerToward(Organism org, float tx, float ty, float speedMultiplier)
         {
             float dx = tx - org.X;
@@ -1014,8 +567,9 @@ namespace GateHelper.EcoSim.Services
             float len = (float)Math.Sqrt(dx * dx + dy * dy);
             if (len < 0.001f) return;
 
-            float desiredVx = (dx / len) * org.Dna.Speed * speedMultiplier;
-            float desiredVy = (dy / len) * org.Dna.Speed * speedMultiplier;
+            float eff = GetEffectiveSpeedMult(org) * speedMultiplier;
+            float desiredVx = (dx / len) * org.Dna.Speed * eff;
+            float desiredVy = (dy / len) * org.Dna.Speed * eff;
             org.Vx = org.Vx * 0.72f + desiredVx * 0.28f;
             org.Vy = org.Vy * 0.72f + desiredVy * 0.28f;
         }
@@ -1027,8 +581,9 @@ namespace GateHelper.EcoSim.Services
             float len = (float)Math.Sqrt(dx * dx + dy * dy);
             if (len < 0.001f) return;
 
-            float desiredVx = (dx / len) * org.Dna.Speed * speedMultiplier;
-            float desiredVy = (dy / len) * org.Dna.Speed * speedMultiplier;
+            float eff = GetEffectiveSpeedMult(org) * speedMultiplier;
+            float desiredVx = (dx / len) * org.Dna.Speed * eff;
+            float desiredVy = (dy / len) * org.Dna.Speed * eff;
             org.Vx = org.Vx * 0.65f + desiredVx * 0.35f;
             org.Vy = org.Vy * 0.65f + desiredVy * 0.35f;
         }
@@ -1036,8 +591,9 @@ namespace GateHelper.EcoSim.Services
         private void Wander(Organism org)
         {
             double angle = Math.Atan2(org.Vy, org.Vx) + (_rng.NextDouble() - 0.5) * 0.45;
-            org.Vx = (float)Math.Cos(angle) * org.Dna.Speed;
-            org.Vy = (float)Math.Sin(angle) * org.Dna.Speed;
+            float eff = GetSpeciesMod(org.Species).SpeedMult;
+            org.Vx = (float)Math.Cos(angle) * org.Dna.Speed * eff;
+            org.Vy = (float)Math.Sin(angle) * org.Dna.Speed * eff;
         }
 
         private void MoveAndBounce(Organism org)

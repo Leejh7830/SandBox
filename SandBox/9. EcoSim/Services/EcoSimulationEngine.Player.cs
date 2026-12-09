@@ -105,6 +105,7 @@ namespace GateHelper.EcoSim.Services
 
         public void StartPlayerMode()
         {
+            if (IsRoguelikeMode) StopRoguelikeRun();
             IsPlayerMode = true;
             PlayerDeathCount = 0;
             PlayerBestStage = 1;
@@ -201,7 +202,8 @@ namespace GateHelper.EcoSim.Services
 
                             if (bestTarget.Species == EcoSpecies.Bear)
                             {
-                                bestTarget.Energy -= (isArcher ? 85f : 60f) * PlayerDamageMult;
+                                float furMult = (IsYear2EvoUnlocked && bestTarget.AgeTicks >= AdultAgeTicks) ? 0.70f : 1.0f;
+                                bestTarget.Energy -= (isArcher ? 85f : 60f) * PlayerDamageMult * furMult;
                                 WakeBearWithCharge(bestTarget);
                                 if (bestTarget.Energy <= 0f)
                                 {
@@ -371,7 +373,7 @@ namespace GateHelper.EcoSim.Services
                 if (buildFirePressed)
                 {
                     if (!IsCampfireAgeUnlocked)
-                        PlayerNotice = "⏳ 모닥불 건설은 1년차(880틱)에 해금됩니다!";
+                        PlayerNotice = "⏳ 모닥불 건설은 1년 경과 시 해금됩니다!";
                     else if (player.WoodCount < CampfireWoodCost)
                         PlayerNotice = $"모닥불 건설에 나뭇가지 {CampfireWoodCost}개가 필요합니다. (보유: {player.WoodCount})";
                     else if (!TryBuildCampfireWithWood(player, true))

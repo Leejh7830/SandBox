@@ -63,19 +63,19 @@ namespace GateHelper.EcoSim.Models
     /// </summary>
     public sealed class EcoConfig
     {
-        public float WorldWidth { get; set; } = 1920f;
-        public float WorldHeight { get; set; } = 1280f;
+        public float WorldWidth { get; set; } = 3840f;
+        public float WorldHeight { get; set; } = 2560f;
 
-        public int InitialFoodCount { get; set; } = 210;
-        public int InitialPreyCount { get; set; } = 64;
-        public int InitialPredatorCount { get; set; } = 14;
-        public int InitialBearCount { get; set; } = 3;
-        public int InitialHumanCount { get; set; } = 3;
+        public int InitialFoodCount { get; set; } = 360;
+        public int InitialPreyCount { get; set; } = 96;
+        public int InitialPredatorCount { get; set; } = 20;
+        public int InitialBearCount { get; set; } = 5;
+        public int InitialHumanCount { get; set; } = 5;
 
-        public int MaxFoodCount { get; set; } = 540;
-        public int MaxOrganismCount { get; set; } = 460;
+        public int MaxFoodCount { get; set; } = 820;
+        public int MaxOrganismCount { get; set; } = 620;
 
-        public float BaseFoodSpawnPerTick { get; set; } = 1.25f;
+        public float BaseFoodSpawnPerTick { get; set; } = 2.2f;
         public float FoodEnergyValue { get; set; } = 36f;
         public float PreyEnergyValue { get; set; } = 68f;
 
@@ -84,7 +84,7 @@ namespace GateHelper.EcoSim.Models
 
         public float PreyReproduceThreshold { get; set; } = 115f;
         public float PredatorReproduceThreshold { get; set; } = 155f;
-        public float BearReproduceThreshold { get; set; } = 330f;
+        public float BearReproduceThreshold { get; set; } = 295f;
         public float HumanReproduceThreshold { get; set; } = 230f;
 
         public int StatsSampleIntervalTicks { get; set; } = 8;

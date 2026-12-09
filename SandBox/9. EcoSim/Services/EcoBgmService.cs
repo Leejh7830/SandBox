@@ -4,17 +4,25 @@ using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Newtonsoft.Json;
 
 namespace GateHelper.EcoSim.Services
 {
     /// <summary>
-    /// SandBox\9. EcoSim\Resources\*.wav 트랙을 순차 로테이션 재생(없을 경우 내장 중세 포크 합성 루프 폴백)하는 Zero-Resource BGM 서비스.
+    /// SandBox\9. EcoSim\Resources\*.wav 트랙을 시작 시 셔플 랜덤 재생하고 사용자 볼륨·음소거 설정을 저장하는 Zero-Resource BGM 서비스.
     /// </summary>
     public sealed class EcoBgmService : IDisposable
     {
         [DllImport("winmm.dll")]
         private static extern int waveOutSetVolume(IntPtr hwo, uint dwVolume);
 
+        private sealed class EcoUserSettings
+        {
+            public int VolumePercent { get; set; } = 65;
+            public bool IsMuted { get; set; }
+        }
+
+        private static readonly Random Rng = new Random();
         private readonly List<WavTrack> _tracks = new List<WavTrack>();
         private readonly Timer _nextTrackTimer;
 
@@ -46,9 +54,52 @@ namespace GateHelper.EcoSim.Services
 
         public EcoBgmService()
         {
+            LoadSettings();
             _nextTrackTimer = new Timer();
             _nextTrackTimer.Tick += (s, e) => AdvanceToNextTrack();
             ApplyWaveVolume(VolumePercent);
+        }
+
+        private static string GetSettingsFilePath()
+        {
+            return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "_meta", "sandbox", "ecosim", "settings.json");
+        }
+
+        private void LoadSettings()
+        {
+            try
+            {
+                string path = GetSettingsFilePath();
+                if (!File.Exists(path)) return;
+                string json = File.ReadAllText(path);
+                var data = JsonConvert.DeserializeObject<EcoUserSettings>(json);
+                if (data != null)
+                {
+                    VolumePercent = Math.Max(0, Math.Min(100, data.VolumePercent));
+                    IsMuted = data.IsMuted;
+                }
+            }
+            catch { }
+        }
+
+        public void SaveSettings()
+        {
+            try
+            {
+                string path = GetSettingsFilePath();
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var data = new EcoUserSettings
+                {
+                    VolumePercent = VolumePercent,
+                    IsMuted = IsMuted
+                };
+                File.WriteAllText(path, JsonConvert.SerializeObject(data, Formatting.Indented));
+            }
+            catch { }
         }
 
         public void SetVolume(int percent)
@@ -174,6 +225,16 @@ namespace GateHelper.EcoSim.Services
                         DurationMs = durationMs
                     });
                 }
+
+                // 시작 시 트랙 리스트를 Fisher-Yates 셔플해 매번 랜덤 곡으로 시작하고 중복 없이 순환
+                for (int i = _tracks.Count - 1; i > 0; i--)
+                {
+                    int j = Rng.Next(i + 1);
+                    var tmp = _tracks[i];
+                    _tracks[i] = _tracks[j];
+                    _tracks[j] = tmp;
+                }
+                _currentIndex = 0;
             }
         }
 

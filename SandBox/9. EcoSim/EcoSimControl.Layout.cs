@@ -31,7 +31,10 @@ namespace GateHelper.EcoSim
         private Button _btnEventAbundance;
         private Button _btnEventDrought;
         private Button _btnEventMutation;
+        private Button _btnRoguelike;
+        private Button _btnDestinyDice;
         private Button _btnPlayerMode;
+        private Button _btnWorldSave;
         private Button _btnBgm;
         private Button _btnHallOfFame;
         private Button _btnTechTree;
@@ -145,47 +148,63 @@ namespace GateHelper.EcoSim
                 BackColor = Color.Transparent
             };
 
-            _btnPlayPause = CreateBarButton("❚❚ 정지", 72, Color.FromArgb(37, 99, 235));
-            _btnReset = CreateBarButton("↻ 초기화", 68, Color.FromArgb(51, 65, 85));
-            _btnPreset = CreateBarButton("✦ 프리셋", 68, Color.FromArgb(67, 56, 202));
+            _btnPlayPause = CreateBarButton("❚❚ 정지", 64, Color.FromArgb(37, 99, 235));
+            _btnReset = CreateBarButton("↻ 리셋", 58, Color.FromArgb(51, 65, 85));
+            _btnPreset = CreateBarButton("✦ 프리셋", 62, Color.FromArgb(67, 56, 202));
 
-            _btnSpeed1x = CreateBarButton("1x", 36, Color.FromArgb(37, 99, 235));
-            _btnSpeed2x = CreateBarButton("2x", 36, Color.FromArgb(51, 65, 85));
-            _btnSpeed5x = CreateBarButton("5x", 36, Color.FromArgb(51, 65, 85));
-            _btnSpeed10x = CreateBarButton("10x", 40, Color.FromArgb(51, 65, 85));
+            _btnSpeed1x = CreateBarButton("1x", 32, Color.FromArgb(37, 99, 235));
+            _btnSpeed2x = CreateBarButton("2x", 32, Color.FromArgb(51, 65, 85));
+            _btnSpeed5x = CreateBarButton("5x", 32, Color.FromArgb(51, 65, 85));
+            _btnSpeed10x = CreateBarButton("10x", 36, Color.FromArgb(51, 65, 85));
 
-            _btnToolInspect = CreateBarButton("관찰", 48, Color.FromArgb(14, 116, 144));
-            _btnToolFood = CreateBarButton("먹이+", 54, Color.FromArgb(51, 65, 85));
-            _btnToolPrey = CreateBarButton("초식+", 54, Color.FromArgb(51, 65, 85));
-            _btnToolPredator = CreateBarButton("육식+", 54, Color.FromArgb(51, 65, 85));
-            _btnToolBear = CreateBarButton("곰+", 44, Color.FromArgb(51, 65, 85));
-            _btnToolHuman = CreateBarButton("인간+", 54, Color.FromArgb(51, 65, 85));
+            _btnToolInspect = CreateBarButton("관찰", 44, Color.FromArgb(14, 116, 144));
+            _btnToolFood = CreateBarButton("먹이+", 48, Color.FromArgb(51, 65, 85));
+            _btnToolPrey = CreateBarButton("초식+", 48, Color.FromArgb(51, 65, 85));
+            _btnToolPredator = CreateBarButton("육식+", 48, Color.FromArgb(51, 65, 85));
+            _btnToolBear = CreateBarButton("곰+", 40, Color.FromArgb(51, 65, 85));
+            _btnToolHuman = CreateBarButton("인간+", 48, Color.FromArgb(51, 65, 85));
 
-            _btnEventAbundance = CreateBarButton("풍년", 48, Color.FromArgb(51, 65, 85));
-            _btnEventDrought = CreateBarButton("가뭄", 48, Color.FromArgb(51, 65, 85));
-            _btnEventMutation = CreateBarButton("변이3x", 58, Color.FromArgb(51, 65, 85));
+            _btnEventAbundance = CreateBarButton("풍년", 44, Color.FromArgb(51, 65, 85));
+            _btnEventDrought = CreateBarButton("가뭄", 44, Color.FromArgb(51, 65, 85));
+            _btnEventMutation = CreateBarButton("변이3x", 52, Color.FromArgb(51, 65, 85));
 
-            _btnPlayerMode = CreateBarButton("★ 내개체", 74, Color.FromArgb(51, 65, 85));
+            _btnRoguelike = CreateBarButton("⚖️ 로그라이크", 82, Color.FromArgb(51, 65, 85));
+            _btnRoguelike.Dock = DockStyle.Right;
+            _btnRoguelike.FlatAppearance.BorderSize = 1;
+            _btnRoguelike.FlatAppearance.BorderColor = Color.FromArgb(139, 92, 246);
+
+            _btnDestinyDice = CreateBarButton("🎲 주사위", 68, Color.FromArgb(109, 40, 217));
+            _btnDestinyDice.Dock = DockStyle.Right;
+            _btnDestinyDice.FlatAppearance.BorderSize = 1;
+            _btnDestinyDice.FlatAppearance.BorderColor = Color.FromArgb(192, 132, 252);
+            _btnDestinyDice.Visible = false;
+
+            _btnPlayerMode = CreateBarButton("★ 조종", 60, Color.FromArgb(51, 65, 85));
             _btnPlayerMode.Dock = DockStyle.Right;
             _btnPlayerMode.FlatAppearance.BorderSize = 1;
             _btnPlayerMode.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
 
-            _btnBgm = CreateBarButton("♪ BGM", 62, Color.FromArgb(22, 101, 52));
+            _btnWorldSave = CreateBarButton("💾 월드", 58, Color.FromArgb(30, 58, 95));
+            _btnWorldSave.Dock = DockStyle.Right;
+            _btnWorldSave.FlatAppearance.BorderSize = 1;
+            _btnWorldSave.FlatAppearance.BorderColor = Color.FromArgb(56, 189, 248);
+
+            _btnBgm = CreateBarButton("♪ BGM", 56, Color.FromArgb(22, 101, 52));
             _btnBgm.Dock = DockStyle.Right;
             _btnBgm.FlatAppearance.BorderSize = 1;
             _btnBgm.FlatAppearance.BorderColor = Color.FromArgb(34, 197, 94);
 
-            _btnHallOfFame = CreateBarButton("★ 명예", 66, Color.FromArgb(161, 98, 7));
+            _btnHallOfFame = CreateBarButton("★ 명예", 58, Color.FromArgb(161, 98, 7));
             _btnHallOfFame.Dock = DockStyle.Right;
             _btnHallOfFame.FlatAppearance.BorderSize = 1;
             _btnHallOfFame.FlatAppearance.BorderColor = Color.FromArgb(202, 138, 4);
 
-            _btnTechTree = CreateBarButton("📜 기술", 68, Color.FromArgb(30, 58, 138));
+            _btnTechTree = CreateBarButton("📜 기술", 58, Color.FromArgb(30, 58, 138));
             _btnTechTree.Dock = DockStyle.Right;
             _btnTechTree.FlatAppearance.BorderSize = 1;
             _btnTechTree.FlatAppearance.BorderColor = Color.FromArgb(59, 130, 246);
 
-            _btnHelp = CreateBarButton("? 도움말", 72, Color.FromArgb(30, 41, 59));
+            _btnHelp = CreateBarButton("? 도움", 58, Color.FromArgb(30, 41, 59));
             _btnHelp.Dock = DockStyle.Right;
             _btnHelp.FlatAppearance.BorderSize = 1;
             _btnHelp.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
@@ -201,7 +220,10 @@ namespace GateHelper.EcoSim
                 _btnEventAbundance, _btnEventDrought, _btnEventMutation
             });
             _topBar.Controls.Add(flow);
+            _topBar.Controls.Add(_btnDestinyDice);
+            _topBar.Controls.Add(_btnRoguelike);
             _topBar.Controls.Add(_btnPlayerMode);
+            _topBar.Controls.Add(_btnWorldSave);
             _topBar.Controls.Add(_btnBgm);
             _topBar.Controls.Add(_btnHallOfFame);
             _topBar.Controls.Add(_btnTechTree);

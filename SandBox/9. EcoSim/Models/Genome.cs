@@ -88,14 +88,15 @@ namespace GateHelper.EcoSim.Models
             switch (species)
             {
                 case EcoSpecies.Predator: baseCost = 0.12f; break;
-                case EcoSpecies.Bear: baseCost = 0.115f; break;
-                case EcoSpecies.Human: baseCost = 0.15f; break;
-                default: baseCost = 0.085f; break;
+                case EcoSpecies.Bear: baseCost = 0.14f; break;
+                case EcoSpecies.Human: baseCost = 0.145f; break;
+                default: baseCost = 0.088f; break;
             }
             float speedCost = Speed * Speed * 0.018f;
             float visionCost = Vision * 0.00055f;
             float sizeCost = Size * 0.008f;
-            return baseCost + speedCost + visionCost + sizeCost;
+            // 확장 맵(3840x2560) 이동 거리 및 실질 수명(~1.35배) 밸런스 보정
+            return (baseCost + speedCost + visionCost + sizeCost) * 0.74f;
         }
 
         private static float Clamp(float val, float min, float max)

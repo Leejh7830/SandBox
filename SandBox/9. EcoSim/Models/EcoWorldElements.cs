@@ -131,6 +131,7 @@ namespace GateHelper.EcoSim.Models
         public int BuildTarget;
         public int Owner1Id;
         public int Owner2Id;
+        public bool HasFence;
 
         public bool IsComplete => BuildProgress >= BuildTarget;
 
@@ -148,6 +149,7 @@ namespace GateHelper.EcoSim.Models
             BuildTarget = 100;
             Owner1Id = owner1Id;
             Owner2Id = 0;
+            HasFence = false;
         }
     }
 
@@ -193,5 +195,19 @@ namespace GateHelper.EcoSim.Models
         public string Title { get; set; }
         public string Description { get; set; }
         public bool Unlocked { get; set; }
+    }
+
+    /// <summary>
+    /// 시대 도약·보스 출현/처치·첫 건축·고레벨 전설 등 핵심 사건만 엄선해 기록하는 연대기 항목.
+    /// </summary>
+    public sealed class EcoChronicleEntry
+    {
+        public int Year { get; set; }
+        public int Month { get; set; }
+        public string Category { get; set; }
+        public string Message { get; set; }
+        public float WorldX { get; set; }
+        public float WorldY { get; set; }
+        public bool HasLocation { get; set; }
     }
 }

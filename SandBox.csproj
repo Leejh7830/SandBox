@@ -208,14 +208,24 @@
     <Compile Include="SandBox\9. EcoSim\Models\FoodPellet.cs" />
     <Compile Include="SandBox\9. EcoSim\Models\EcoStatsSnapshot.cs" />
     <Compile Include="SandBox\9. EcoSim\Models\EcoWorldElements.cs" />
+    <Compile Include="SandBox\9. EcoSim\Models\EcoRoguelike.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\SpatialGrid.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.cs" />
+    <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Bear.cs" />
+    <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Human.cs" />
+    <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Persistence.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Player.cs" />
+    <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.RiskEvents.cs" />
+    <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Roguelike.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.Species.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\EcoSimulationEngine.World.cs" />
     <Compile Include="SandBox\9. EcoSim\Services\EcoBgmService.cs" />
     <Compile Include="SandBox\9. EcoSim\Rendering\EcoRenderCache.cs" />
     <Compile Include="SandBox\9. EcoSim\Controls\EcoViewportControl.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="SandBox\9. EcoSim\Controls\EcoViewportControl.Render.cs">
+      <DependentUpon>EcoViewportControl.cs</DependentUpon>
       <SubType>Component</SubType>
     </Compile>
     <Compile Include="SandBox\9. EcoSim\Controls\EcoTechTreeControl.cs">
@@ -228,6 +238,14 @@
       <SubType>UserControl</SubType>
     </Compile>
     <Compile Include="SandBox\9. EcoSim\EcoSimControl.Layout.cs">
+      <DependentUpon>EcoSimControl.cs</DependentUpon>
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SandBox\9. EcoSim\EcoSimControl.Roguelike.cs">
+      <DependentUpon>EcoSimControl.cs</DependentUpon>
+      <SubType>UserControl</SubType>
+    </Compile>
+    <Compile Include="SandBox\9. EcoSim\EcoSimControl.Dialogs.cs">
       <DependentUpon>EcoSimControl.cs</DependentUpon>
       <SubType>UserControl</SubType>
     </Compile>

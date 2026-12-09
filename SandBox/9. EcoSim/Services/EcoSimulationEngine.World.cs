@@ -8,22 +8,24 @@ namespace GateHelper.EcoSim.Services
     {
         public Organism SpawnAlphaBearBoss()
         {
-            var dna = new Genome(2.72f, 185f, 16.5f);
-            var boss = SpawnOrganism(EcoSpecies.Bear, RandomRange(80f, _config.WorldWidth - 80f), RandomRange(80f, _config.WorldHeight - 80f), dna, Math.Max(1, MaxGeneration), 860f);
+            var dna = new Genome(3.05f, 185f, 13.5f);
+            var boss = SpawnOrganism(EcoSpecies.Bear, RandomRange(80f, _config.WorldWidth - 80f), RandomRange(80f, _config.WorldHeight - 80f), dna, Math.Max(1, MaxGeneration), 1800f);
             if (boss == null && _organisms.Count > 0)
             {
                 for (int i = 0; i < _organisms.Count; i++)
                 {
                     if (!_organisms[i].IsPlayer) { _organisms.RemoveAt(i); break; }
                 }
-                boss = SpawnOrganism(EcoSpecies.Bear, RandomRange(80f, _config.WorldWidth - 80f), RandomRange(80f, _config.WorldHeight - 80f), dna, Math.Max(1, MaxGeneration), 860f);
+                boss = SpawnOrganism(EcoSpecies.Bear, RandomRange(80f, _config.WorldWidth - 80f), RandomRange(80f, _config.WorldHeight - 80f), dna, Math.Max(1, MaxGeneration), 1800f);
             }
             if (boss != null)
             {
                 boss.IsAlphaBoss = true;
-                boss.MaxEnergy = 860f;
-                boss.Energy = 860f;
+                boss.AgeTicks = AdultAgeTicks;
+                boss.MaxEnergy = 1800f;
+                boss.Energy = 1800f;
                 AlphaBossId = boss.Id;
+                AddChronicle("보스", $"알파 곰 보스(#{boss.Id})가 대륙에 출현했습니다!", boss.X, boss.Y);
                 if (IsPlayerMode) PlayerNotice = "경고! [알파 곰 보스]가 출현했습니다!";
             }
             return boss;
@@ -33,11 +35,46 @@ namespace GateHelper.EcoSim.Services
         {
             float w = _config.WorldWidth;
             float h = _config.WorldHeight;
-            // 중앙 부근 오아시스 연못 1개 + 전략적 바위 3개
-            _terrains.Add(new TerrainObstacle(w * 0.50f, h * 0.50f, 52f, isWater: true));
-            _terrains.Add(new TerrainObstacle(w * 0.38f, h * 0.34f, 26f, isWater: false));
-            _terrains.Add(new TerrainObstacle(w * 0.63f, h * 0.38f, 28f, isWater: false));
-            _terrains.Add(new TerrainObstacle(w * 0.48f, h * 0.72f, 25f, isWater: false));
+
+            // 1. 연못 3개 (중앙 + 좌우, 약간의 유기적 위치 변주로 자연스러운 호수 배치)
+            _terrains.Add(new TerrainObstacle(w * RandomRange(0.47f, 0.53f), h * RandomRange(0.46f, 0.54f), 78f, isWater: true));
+            _terrains.Add(new TerrainObstacle(w * RandomRange(0.14f, 0.21f), h * RandomRange(0.36f, 0.56f), 66f, isWater: true));
+            _terrains.Add(new TerrainObstacle(w * RandomRange(0.79f, 0.86f), h * RandomRange(0.44f, 0.64f), 66f, isWater: true));
+
+            // 2. 바위 군락 5곳 (큰 바위 + 주변 작은 바위 2~3개, 총 15개 내외 자연스러운 암석 지대)
+            float[,] rockAnchors =
+            {
+                { 0.28f, 0.22f }, { 0.68f, 0.24f }, { 0.34f, 0.76f }, { 0.72f, 0.78f }, { 0.50f, 0.16f }
+            };
+            for (int c = 0; c < rockAnchors.GetLength(0); c++)
+            {
+                float cx = w * (rockAnchors[c, 0] + RandomRange(-0.04f, 0.04f));
+                float cy = h * (rockAnchors[c, 1] + RandomRange(-0.04f, 0.04f));
+                int clusterCount = 3;
+                for (int k = 0; k < clusterCount; k++)
+                {
+                    float r = k == 0 ? RandomRange(34f, 44f) : RandomRange(20f, 30f);
+                    float rx = k == 0 ? cx : Clamp(cx + RandomRange(-115f, 115f), 110f, w - 110f);
+                    float ry = k == 0 ? cy : Clamp(cy + RandomRange(-95f, 95f), 110f, h - 110f);
+                    if (IsTerrainClear(rx, ry, r + 26f))
+                    {
+                        _terrains.Add(new TerrainObstacle(rx, ry, r, isWater: false));
+                    }
+                }
+            }
+        }
+
+        private bool IsTerrainClear(float x, float y, float minGap)
+        {
+            for (int i = 0; i < _terrains.Count; i++)
+            {
+                var t = _terrains[i];
+                float minD = t.Radius + minGap;
+                float dx = t.X - x;
+                float dy = t.Y - y;
+                if (dx * dx + dy * dy < minD * minD) return false;
+            }
+            return true;
         }
 
         private void UpdateCampfires()
@@ -66,12 +103,24 @@ namespace GateHelper.EcoSim.Services
                 if (h.Owner1Id > 0 && FindOrganismById(h.Owner1Id) == null) h.Owner1Id = 0;
                 if (h.Owner2Id > 0 && FindOrganismById(h.Owner2Id) == null) h.Owner2Id = 0;
 
+                // 별도 수명 대신 내구도(HP)로 유지: 주인이 있으면 서서히 회복, 빈집이면 서서히 풍화 감소
                 if (h.IsComplete)
                 {
-                    h.RemainingTicks--;
+                    bool hasOwner = h.Owner1Id > 0 || h.Owner2Id > 0;
+                    if (hasOwner)
+                    {
+                        if (h.Hp < h.MaxHp)
+                        {
+                            h.Hp = Math.Min(h.MaxHp, h.Hp + 0.10f);
+                        }
+                    }
+                    else
+                    {
+                        h.Hp -= 0.14f;
+                    }
                 }
 
-                if (h.RemainingTicks <= 0 || h.Hp <= 0f)
+                if (h.Hp <= 0f)
                 {
                     ClearHouseOwners(h.Id);
                     int last = _houses.Count - 1;
@@ -175,6 +224,26 @@ namespace GateHelper.EcoSim.Services
             return bestIdx;
         }
 
+        private int FindNearestWaterIndex(float x, float y)
+        {
+            int bestIdx = -1;
+            float bestDistSq = float.MaxValue;
+            for (int i = 0; i < _terrains.Count; i++)
+            {
+                var t = _terrains[i];
+                if (!t.IsWater) continue;
+                float dx = t.X - x;
+                float dy = t.Y - y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq)
+                {
+                    bestDistSq = d2;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
         private int FindCampfireByGroupId(int groupId)
         {
             if (groupId <= 0) return -1;
@@ -215,10 +284,43 @@ namespace GateHelper.EcoSim.Services
         {
             float w = _config.WorldWidth;
             float h = _config.WorldHeight;
-            _shelters.Add(new EcoShelterZone(w * 0.24f, h * 0.28f, 68f));
-            _shelters.Add(new EcoShelterZone(w * 0.74f, h * 0.26f, 64f));
-            _shelters.Add(new EcoShelterZone(w * 0.28f, h * 0.74f, 64f));
-            _shelters.Add(new EcoShelterZone(w * 0.72f, h * 0.72f, 70f));
+
+            // 자연스러운 숲 군락 6곳 (각 군락당 2~3개 수풀이 겹치듯 어우러져 총 15개 내외의 유기적 숲 형성)
+            float[,] groveAnchors =
+            {
+                { 0.16f, 0.20f }, { 0.44f, 0.26f }, { 0.82f, 0.22f },
+                { 0.18f, 0.78f }, { 0.54f, 0.78f }, { 0.84f, 0.78f }
+            };
+            for (int c = 0; c < groveAnchors.GetLength(0); c++)
+            {
+                float gx = w * (groveAnchors[c, 0] + RandomRange(-0.04f, 0.04f));
+                float gy = h * (groveAnchors[c, 1] + RandomRange(-0.04f, 0.04f));
+                int count = (c % 2 == 0) ? 3 : 2;
+                for (int k = 0; k < count; k++)
+                {
+                    float r = k == 0 ? RandomRange(84f, 106f) : RandomRange(58f, 80f);
+                    float sx = k == 0 ? gx : Clamp(gx + RandomRange(-145f, 145f), 110f, w - 110f);
+                    float sy = k == 0 ? gy : Clamp(gy + RandomRange(-115f, 115f), 110f, h - 110f);
+                    if (!IsOverlappingWater(sx, sy, r + 24f))
+                    {
+                        _shelters.Add(new EcoShelterZone(sx, sy, r));
+                    }
+                }
+            }
+        }
+
+        private bool IsOverlappingWater(float x, float y, float radius)
+        {
+            for (int i = 0; i < _terrains.Count; i++)
+            {
+                var t = _terrains[i];
+                if (!t.IsWater) continue;
+                float minD = t.Radius + radius;
+                float dx = t.X - x;
+                float dy = t.Y - y;
+                if (dx * dx + dy * dy < minD * minD) return true;
+            }
+            return false;
         }
 
         private bool IsInsideShelter(float x, float y)
@@ -234,84 +336,28 @@ namespace GateHelper.EcoSim.Services
             return false;
         }
 
-        private void UpdateRandomDisasters()
+        private int FindNearestShelterIndex(float x, float y, float maxRadius)
         {
-            if (ActiveDisasterTicks > 0)
+            int bestIdx = -1;
+            float bestDistSq = maxRadius * maxRadius;
+            for (int i = 0; i < _shelters.Count; i++)
             {
-                ActiveDisasterTicks--;
-                if (ActiveDisasterTicks == 0) ActiveDisasterType = 0;
-            }
-
-            if (!EnableDisasters) return;
-
-            _nextDisasterCountdown--;
-            if (_nextDisasterCountdown > 0) return;
-
-            _nextDisasterCountdown = _rng.Next(420, 680);
-            float dx = RandomRange(100f, _config.WorldWidth - 100f);
-            float dy = RandomRange(90f, _config.WorldHeight - 90f);
-            int kind = _rng.Next(1, 4); // 1: 국지 낙뢰, 2: 한파 돌풍, 3: 단비
-
-            ActiveDisasterType = kind;
-            ActiveDisasterX = dx;
-            ActiveDisasterY = dy;
-            ActiveDisasterTicks = 26;
-
-            if (kind == 1)
-            {
-                ActiveDisasterRadius = 95f;
-                ApplyAreaEnergyDelta(dx, dy, 95f, -45f);
-                if (EnableCompost && _composts.Count < 115)
+                var s = _shelters[i];
+                float dx = s.X - x;
+                float dy = s.Y - y;
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq)
                 {
-                    _composts.Add(new CompostSpot(dx, dy, 35, 3));
-                    _composts.Add(new CompostSpot(dx + 18f, dy - 14f, 35, 2));
-                }
-                AchievementToastText = "⚡ 자연현상: 국지 낙뢰 발생!";
-                AchievementToastTicks = 65;
-            }
-            else if (kind == 2)
-            {
-                ActiveDisasterRadius = 120f;
-                ApplyAreaEnergyDelta(dx, dy, 120f, -28f);
-                AchievementToastText = "❄ 자연현상: 차가운 돌풍!";
-                AchievementToastTicks = 65;
-            }
-            else
-            {
-                ActiveDisasterRadius = 110f;
-                DropFoodCluster(dx, dy, 8, 70f);
-                AchievementToastText = "✦ 자연현상: 축복의 단비 (새싹 성장)";
-                AchievementToastTicks = 65;
-            }
-        }
-
-        private void ApplyAreaEnergyDelta(float cx, float cy, float radius, float delta)
-        {
-            float r2 = radius * radius;
-            for (int i = 0; i < _organisms.Count; i++)
-            {
-                var o = _organisms[i];
-                if (!o.IsAlive || o.IsHibernating) continue;
-                float dx = o.X - cx;
-                float dy = o.Y - cy;
-                if (dx * dx + dy * dy <= r2)
-                {
-                    // 플레이어나 일반 개체가 한 번에 억울하게 즉사하지 않도록 최소 10 남김 (이미 빈사 상태 제외)
-                    if (delta < 0f && o.Energy > 15f)
-                    {
-                        o.Energy = Math.Max(10f, o.Energy + delta);
-                    }
-                    else
-                    {
-                        o.Energy = Math.Min(o.MaxEnergy, o.Energy + delta);
-                    }
+                    bestDistSq = d2;
+                    bestIdx = i;
                 }
             }
+            return bestIdx;
         }
 
         private void UpdateSeason()
         {
-            if (_freezeWinterSeason)
+            if (_freezeWinterSeason || (ActiveEpoch == EcoEpochType.IceAge && ActiveEpochTicks > 0))
             {
                 CurrentSeason = EcoSeason.Winter;
                 return;
@@ -380,10 +426,12 @@ namespace GateHelper.EcoSim.Services
 
         private void HandleWildMigration()
         {
-            if (!EnableWildMigration)
+            if (!EnableWildMigration || IsRoguelikeMode)
             {
                 _preyExtinctTicks = 0;
                 _predatorExtinctTicks = 0;
+                _bearExtinctTicks = 0;
+                _humanExtinctTicks = 0;
                 return;
             }
 
@@ -489,7 +537,7 @@ namespace GateHelper.EcoSim.Services
         {
             switch (species)
             {
-                case EcoSpecies.Predator: return 190f + dna.Size * 4f;
+                case EcoSpecies.Predator: return 225f + dna.Size * 4f;
                 case EcoSpecies.Bear: return 380f + dna.Size * 6f;
                 case EcoSpecies.Human: return 255f + dna.Size * 4f;
                 default: return 145f + dna.Size * 3f;
@@ -501,6 +549,7 @@ namespace GateHelper.EcoSim.Services
             float mult = GetSeasonFoodMultiplier();
             if (IsAbundance) mult *= 2.4f;
             else if (IsDrought) mult *= 0.25f;
+            if (ActiveEpoch == EcoEpochType.GreatFamine && ActiveEpochTicks > 0) mult *= 0.48f;
 
             _foodSpawnAccumulator += _config.BaseFoodSpawnPerTick * mult;
             while (_foodSpawnAccumulator >= 1f)
